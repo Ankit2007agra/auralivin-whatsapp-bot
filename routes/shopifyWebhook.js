@@ -6,7 +6,7 @@
 //
 // Setup in Shopify Admin: Settings > Notifications > Webhooks > Create webhook
 //   Event: "Order creation"   -> URL: https://YOUR_HOST/webhook/shopify/orders
-//   Event: "Order fulfillment" -> URL: https://YOUR_HOST/webhook/shopify/fulfillment
+//   Event: "Order fulfillment" (or "Fulfillment creation") -> URL: https://YOUR_HOST/webhook/shopify/fulfillment
 //   Format: JSON
 // Copy the "Signing secret" shown there into SHOPIFY_WEBHOOK_SECRET in .env
 // (Lovtail's store: LOVTAIL_SHOPIFY_WEBHOOK_SECRET). Both stores post to the
@@ -181,6 +181,39 @@ router.post('/orders', async (req, res) => {
               }
 });
 
+// Accepts BOTH Shopify payload shapes:
+//   - "Fulfillment creation" (fulfillments/create): body is a fulfillment,
+//     phone in destination.phone
+//   - "Order fulfillment" (orders/fulfilled): body is the whole ORDER, with
+//     tracking in order.fulfillments[] and phone on the order/shipping address.
+// The stores are registered with "Order fulfillment", and the old code only
+// read fulfillment.destination.phone - which an order doesn't have - so every
+// shipping update (Shadowfax, manual, Shiprocket...) was skipped.
+function shipmentFromPayload(body) {
+    const isOrder = Array.isArray(body.fulfillments) || body.line_items && body.order_number;
+    if (!isOrder) {
+          return {
+                  key: `fulfillment:${body.id}`,
+                  orderNumber: body.name || `Order ${body.order_id}`,
+                  trackingNumber: body.tracking_number || (body.tracking_numbers || [])[0],
+                  trackingUrl: body.tracking_url || (body.tracking_urls || [])[0],
+                  company: body.tracking_company,
+                  phone: body.destination?.phone,
+          };
+    }
+    // Latest fulfillment that has tracking, else the latest one.
+    const fs = (body.fulfillments || []).filter((f) => f.status !== 'cancelled');
+    const f = [...fs].reverse().find((x) => x.tracking_number || (x.tracking_numbers || []).length) || fs[fs.length - 1] || {};
+    return {
+          key: f.id ? `fulfillment:${f.id}` : `order-fulfilled:${body.id}`,
+          orderNumber: body.name || `#${body.order_number}`,
+          trackingNumber: f.tracking_number || (f.tracking_numbers || [])[0],
+          trackingUrl: f.tracking_url || (f.tracking_urls || [])[0],
+          company: f.tracking_company,
+          phone: body.shipping_address?.phone || body.phone || body.customer?.phone || body.billing_address?.phone,
+    };
+}
+
 router.post('/fulfillment', async (req, res) => {
     const store = verifiedStore(req);
     if (!store) {
@@ -189,46 +222,49 @@ router.post('/fulfillment', async (req, res) => {
     }
     res.sendStatus(200);
 
-              let fulfillment;
+    let body;
     try {
-          fulfillment = JSON.parse(req.body.toString('utf8'));
+          body = JSON.parse(req.body.toString('utf8'));
     } catch (e) {
           console.error('[shopify] Failed to parse fulfillment payload:', e.message);
           return;
     }
-    if (alreadyHandled(`${store.key}:fulfillment:${fulfillment.id}`)) {
-          console.log(`[shopify] Duplicate fulfillment webhook for ${fulfillment.name} - ignoring.`);
+    const ship = shipmentFromPayload(body);
+    if (alreadyHandled(`${store.key}:${ship.key}`)) {
+          console.log(`[shopify] Duplicate fulfillment webhook for ${ship.orderNumber} - ignoring.`);
           return;
     }
 
-              const orderNumber = fulfillment.name || `Order ${fulfillment.order_id}`;
-    const trackingNumber = fulfillment.tracking_number || 'N/A';
-    const trackingUrl = fulfillment.tracking_url || '';
-    const customerPhone = normalizePhone(fulfillment.destination?.phone);
+    const trackingNumber = ship.trackingNumber || 'N/A';
+    const trackingUrl = ship.trackingUrl || 'N/A';
+    const customerPhone = normalizePhone(ship.phone);
+    console.log(`[shopify] ${store.name}: fulfillment for ${ship.orderNumber} via ${ship.company || 'unknown carrier'} (AWB ${trackingNumber})`);
 
-              if (!customerPhone) {
-                    console.log(`[shopify] No usable phone on fulfillment for ${orderNumber} - skipping.`);
-                    return;
-              }
+    if (!customerPhone) {
+          console.log(`[shopify] No usable phone on fulfillment for ${ship.orderNumber} - skipping.`);
+          return;
+    }
 
-              try {
-                    await whatsapp.sendTemplate(customerPhone, 'shipping_update', 'en_US', [
-                      {
-                                type: 'body',
-                                parameters: [
-                                  { type: 'text', text: orderNumber },
-                                  { type: 'text', text: trackingNumber },
-                                  { type: 'text', text: trackingUrl || 'N/A' },
-                                          ],
-                      },
-                          ]);
-                    console.log(`[shopify] ${store.name}: shipping update sent to ${customerPhone} for ${orderNumber}`);
-              } catch (err) {
-                    console.error(
-                            `[shopify] Failed to send shipping update for ${orderNumber}:`,
-                            err.response?.data?.error?.message || err.message
-                          );
-              }
+    try {
+          await whatsapp.sendTemplate(customerPhone, 'shipping_update', 'en_US', [
+            {
+                      type: 'body',
+                      parameters: [
+                        { type: 'text', text: ship.orderNumber },
+                        { type: 'text', text: trackingNumber },
+                        { type: 'text', text: trackingUrl },
+                      ],
+            },
+          ]);
+          console.log(`[shopify] ${store.name}: shipping update sent to ${customerPhone} for ${ship.orderNumber}`);
+    } catch (err) {
+          console.error(
+                  `[shopify] Failed to send shipping update for ${ship.orderNumber}:`,
+                  err.response?.data?.error?.message || err.message
+          );
+    }
 });
+
+router.shipmentFromPayload = shipmentFromPayload;
 
 module.exports = router;
