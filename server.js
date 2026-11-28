@@ -4,6 +4,7 @@
 //   POST     /broadcast            - bulk/broadcast template sends
 //   POST     /webhook/shopify/orders       - Shopify new-order -> WhatsApp
 //   POST     /webhook/shopify/fulfillment  - Shopify shipped -> WhatsApp
+//   POST     /webhook/razorpay/abandoned  - Razorpay Magic Checkout abandoned cart
 //   GET      /cron/cod-reminders           - COD confirmation reminders
 //   GET      /cron/abandoned-carts         - abandoned-cart WhatsApp reminders
 
@@ -13,6 +14,7 @@ const express = require('express');
 const webhookRoute = require('./routes/webhook');
 const broadcastRoute = require('./routes/broadcast');
 const shopifyWebhookRoute = require('./routes/shopifyWebhook');
+const razorpayWebhookRoute = require('./routes/razorpayWebhook');
 const cod = require('./lib/cod');
 const abandonedCart = require('./lib/abandonedCart');
 
@@ -25,6 +27,7 @@ app.use('/webhook/shopify', express.raw({ type: 'application/json' }), shopifyWe
 // Everything else can use normal JSON parsing.
 app.use(express.json());
 
+app.use('/webhook/razorpay', razorpayWebhookRoute);
 app.use('/webhook', webhookRoute);
 app.use('/broadcast', broadcastRoute);
 
