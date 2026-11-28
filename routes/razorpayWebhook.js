@@ -42,19 +42,43 @@ router.post(['/abandoned', '/abandoned/:key'], async (req, res) => {
   res.sendStatus(200); // ack fast, process after
 
   const body = req.body || {};
-  // Docs show the cart fields at the top level; accept a wrapped
-  // { event, payload: {...} } shape too, in case that's what arrives.
-  const cart = body.line_items ? body : body.payload?.checkout || body.payload || body;
-  if (body.event && body.event !== 'checkout.abandoned') {
+  // Razorpay sends the event as "abandoned_checkout" (its docs say
+  // "checkout.abandoned"), wrapped as { event, payload: {...} }. Accept any
+  // event with "abandon" in its name and find the cart object wherever it is.
+  if (body.event && !/abandon/i.test(String(body.event))) {
     console.log(`[razorpay] Ignoring event ${body.event}.`);
+    return;
+  }
+  const cart = findCart(body);
+  if (!cart) {
+    console.warn(`[razorpay] ${store.name}: no cart found in payload. Shape: ${shape(body)}`);
     return;
   }
   try {
     const result = await abandonedCart.addRazorpayCart(store, cart);
-    console.log(`[razorpay] ${store.name}: ${result} [fields: ${Object.keys(body).join(',')}]`);
+    console.log(`[razorpay] ${store.name}: ${result} [shape: ${shape(body)}]`);
   } catch (e) {
     console.error(`[razorpay] ${store.name}: could not save abandoned cart:`, e.message);
   }
 });
 
+// Depth-first search for the object that looks like the abandoned cart.
+function findCart(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 5) return null;
+  if (Array.isArray(obj.line_items) || obj.cart_token || obj.abandoned_checkout_url) return obj;
+  for (const v of Object.values(obj)) {
+    const found = findCart(v, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+// Key names only (no values / personal data), for diagnosing new payload shapes.
+function shape(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 3) return typeof obj;
+  if (Array.isArray(obj)) return `[${obj.length ? shape(obj[0], depth + 1) : ''}]`;
+  return `{${Object.keys(obj).slice(0, 25).map((k) => `${k}:${shape(obj[k], depth + 1)}`).join(',')}}`;
+}
+
+router.findCart = findCart;
 module.exports = router;
