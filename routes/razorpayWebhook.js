@@ -7,7 +7,9 @@
 //
 // Setup in Razorpay Dashboard: Magic Checkout > Setup & Settings > Checkout
 // Setup > "Enable the Abandoned webhook", URL:
-//   https://YOUR_HOST/webhook/razorpay/abandoned?store=lovtail&key=<RAZORPAY_ABANDONED_KEY>
+//   https://YOUR_HOST/webhook/razorpay/abandoned/<RAZORPAY_ABANDONED_KEY>
+// (Razorpay drops "?query" parameters from this URL, so the key goes in the
+// path. ?key=...&store=... still works for manual tests; store defaults to lovtail.)
 // Razorpay documents no signature for this webhook, so the secret key in the
 // URL is what keeps others from posting fake carts. Without
 // RAZORPAY_ABANDONED_KEY set on the server, every request is refused.
@@ -27,8 +29,8 @@ function keyMatches(given) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-router.post('/abandoned', async (req, res) => {
-  if (!keyMatches(req.query.key)) {
+router.post(['/abandoned', '/abandoned/:key'], async (req, res) => {
+  if (!keyMatches(req.params.key || req.query.key)) {
     console.warn('[razorpay] Abandoned-cart webhook with a wrong or missing key - refused.');
     return res.sendStatus(401);
   }
