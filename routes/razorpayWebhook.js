@@ -9,34 +9,28 @@
 // Setup > "Enable the Abandoned webhook", URL:
 //   https://YOUR_HOST/webhook/razorpay/abandoned/<RAZORPAY_ABANDONED_KEY>
 // (Razorpay drops "?query" parameters from this URL, so the key goes in the
-// path. ?key=...&store=... still works for manual tests; store defaults to lovtail.)
+// path. ?key=... still works for manual tests.)
 // Razorpay documents no signature for this webhook, so the secret key in the
 // URL is what keeps others from posting fake carts. Without
 // RAZORPAY_ABANDONED_KEY set on the server, every request is refused.
 
 const express = require('express');
-const crypto = require('crypto');
 const stores = require('../lib/stores');
 const abandonedCart = require('../lib/abandonedCart');
 
 const router = express.Router();
 
-function keyMatches(given) {
-  const expected = process.env.RAZORPAY_ABANDONED_KEY;
-  if (!expected || !given) return false;
-  const a = Buffer.from(String(given));
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
+// Each store has its own key (Lovtail: RAZORPAY_ABANDONED_KEY, Bobells:
+// BOBELLS_RAZORPAY_ABANDONED_KEY), so the key in the URL also says which
+// store the cart belongs to - Razorpay drops ?store=... from the URL.
 router.post(['/abandoned', '/abandoned/:key'], async (req, res) => {
-  if (!keyMatches(req.params.key || req.query.key)) {
+  const store = stores.byRazorpayKey(req.params.key || req.query.key);
+  if (!store) {
     console.warn('[razorpay] Abandoned-cart webhook with a wrong or missing key - refused.');
     return res.sendStatus(401);
   }
-  const store = stores.byKey(String(req.query.store || 'lovtail'));
-  if (!store || !store.shopify.isConfigured()) {
-    console.warn(`[razorpay] Abandoned-cart webhook for unknown store "${req.query.store}".`);
+  if (!store.shopify.isConfigured()) {
+    console.warn(`[razorpay] Abandoned-cart webhook for ${store.name}, but its Shopify access isn't set up.`);
     return res.sendStatus(404);
   }
   res.sendStatus(200); // ack fast, process after

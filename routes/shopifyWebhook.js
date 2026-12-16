@@ -86,6 +86,7 @@ router.post('/orders', async (req, res) => {
           return res.sendStatus(401);
     }
     res.sendStatus(200); // ack fast, process after
+    return store.send(async () => {
 
               let order;
     try {
@@ -179,6 +180,7 @@ router.post('/orders', async (req, res) => {
                                     );
                     }
               }
+    });
 });
 
 // Accepts BOTH Shopify payload shapes:
@@ -221,6 +223,7 @@ router.post('/fulfillment', async (req, res) => {
           return res.sendStatus(401);
     }
     res.sendStatus(200);
+    return store.send(async () => {
 
     let body;
     try {
@@ -263,6 +266,7 @@ router.post('/fulfillment', async (req, res) => {
                   err.response?.data?.error?.message || err.message
           );
     }
+    });
 });
 
 router.shipmentFromPayload = shipmentFromPayload;

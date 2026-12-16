@@ -12,7 +12,6 @@ const abandonedCart = require('../lib/abandonedCart');
 // store's knowledge + live catalog, and goes silent (hands off to your
 // team) when it doesn't know. See lib/ai.js and lib/knowledge.js.
 const ai = require('../lib/ai');
-const rules = require('../config/autoReplyRules');
 const excluded = require('../config/excludedSenders');
 
 const VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN;
@@ -96,6 +95,25 @@ router.post('/', async (req, res) => {
   // within a few seconds.
   res.sendStatus(200);
 
+  // Reply from the same WhatsApp number that received the message (Bobells
+  // has its own number). Inside this, lib/stores.js only lists the brands on
+  // that number, and every send goes out from it.
+  const value0 = req.body?.entry?.[0]?.changes?.[0]?.value;
+  const receivedOn = value0?.metadata?.phone_number_id;
+  const store = receivedOn && stores.everyStore().find((st) => String(st.wa.phoneNumberId || '') === String(receivedOn));
+  if (store) return store.send(() => handleEvent(req));
+  if (receivedOn) console.warn(`[webhook] Message for unknown phone number id ${receivedOn} - using the default number.`);
+  return handleEvent(req);
+});
+
+// Chat state (greeting, handoff, history) is kept per customer AND per
+// business number, so a customer of both Lovtail and Bobells gets each
+// brand's own conversation.
+function chatKey(customer) {
+  return `${whatsapp.currentPhoneNumberId() || 'default'}:${customer}`;
+}
+
+async function handleEvent(req) {
   try {
     const entry = req.body.entry?.[0];
     const change = entry?.changes?.[0];
@@ -162,9 +180,10 @@ router.post('/', async (req, res) => {
       // understand these, and they're often complaint proof or a product
       // screenshot - leave the chat to your team, and stay quiet in it.
       const caption = message[message.type]?.caption;
-      remember(from, 'user', `[sent a ${message.type}${caption ? `: ${caption}` : ''}]`);
-      if (!humanHandoffNumbers.has(from) || isHandoffExpired(from)) {
-        humanHandoffNumbers.set(from, Date.now());
+      const chat = chatKey(from);
+      remember(chat, 'user', `[sent a ${message.type}${caption ? `: ${caption}` : ''}]`);
+      if (!humanHandoffNumbers.has(chat) || isHandoffExpired(chat)) {
+        humanHandoffNumbers.set(chat, Date.now());
       }
       console.log(`[webhook] ${from} sent a ${message.type} - left for the team, bot silent in this chat.`);
       return;
@@ -179,8 +198,9 @@ router.post('/', async (req, res) => {
       return;
     }
 
-    const reply = await buildReply(from, text);
-    remember(from, 'user', text);
+    const chat = chatKey(from);
+    const reply = await buildReply(chat, text);
+    remember(chat, 'user', text);
 
     if (reply === null) {
       // null means "stay silent" - either the customer is in human
@@ -191,19 +211,19 @@ router.post('/', async (req, res) => {
     }
 
     await whatsapp.sendText(from, reply);
-    remember(from, 'assistant', reply);
+    remember(chat, 'assistant', reply);
     console.log(`[webhook] Auto-replied to ${from}: "${text}" -> "${reply.slice(0, 60)}..."`);
   } catch (err) {
     console.error('[webhook] Error handling incoming message:', err.response?.data || err.message);
   }
-});
+}
 
 // A message your team typed in the WhatsApp Business app (coexistence
 // echo). Pause the bot in that chat - the safety-net expiry below resumes
 // it after 24h - and remember it so the AI has context if it's needed later.
 function handleTeamMessage(echo) {
-  const customer = echo.to;
-  if (!customer || echo.type === 'revoke' || echo.type === 'edit') return;
+  if (!echo.to || echo.type === 'revoke' || echo.type === 'edit') return;
+  const customer = chatKey(echo.to);
   humanHandoffNumbers.set(customer, Date.now());
   awaitingOrderNumber.delete(customer);
   greetedNumbers.add(customer);
@@ -241,7 +261,9 @@ function isHandoffExpired(from) {
 }
 
 async function buildReply(from, text) {
+  // `from` is the chat key (business number + customer), see chatKey().
   const lower = text.toLowerCase();
+  const rules = stores.rules();
 
   // A customer waiting on / being handled by a human can type "menu" to
   // cancel that and go back to the numbered options.
@@ -315,7 +337,7 @@ async function buildReply(from, text) {
 // The numbered-menu keyword rules from config/autoReplyRules.js. Returns
 // the reply, or null if no keyword matched (= stay silent).
 function keywordRuleReply(from, lower) {
-  for (const rule of rules.rules) {
+  for (const rule of stores.rules().rules) {
     if (rule.match.some((keyword) => matchesKeyword(lower, keyword))) {
       if (rule.trackOrder) {
         awaitingOrderNumber.add(from);

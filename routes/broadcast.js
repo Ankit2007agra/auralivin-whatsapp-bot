@@ -11,6 +11,7 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../lib/whatsapp');
+const stores = require('../lib/stores');
 
 // Simple shared-secret so random people on the internet can't trigger sends.
 const BROADCAST_KEY = process.env.BROADCAST_API_KEY || process.env.WEBHOOK_VERIFY_TOKEN;
@@ -24,6 +25,8 @@ function delay(ms) {
  * Body:
  * {
  *   "apiKey": "...",                 // must match BROADCAST_API_KEY
+ *   "store": "bobells",              // optional: send from that store's WhatsApp
+ *                                    //   number (default: the Auralivin/Lovtail number)
  *   "templateName": "promo_broadcast",
  *   "languageCode": "en_US",
  *   "headerImageUrl": "https://cdn.shopify.com/...jpg",   // optional
@@ -38,7 +41,7 @@ function delay(ms) {
  * JPG/PNG link); leave it out for text-only templates.
  */
 router.post('/', async (req, res) => {
-    const { apiKey, templateName, languageCode, recipients, headerImageUrl } = req.body || {};
+    const { apiKey, templateName, languageCode, recipients, headerImageUrl, store: storeKey } = req.body || {};
 
               if (!BROADCAST_KEY || apiKey !== BROADCAST_KEY) {
                     return res.status(401).json({ error: 'Invalid or missing apiKey' });
@@ -46,10 +49,21 @@ router.post('/', async (req, res) => {
     if (!templateName || !Array.isArray(recipients) || recipients.length === 0) {
           return res.status(400).json({ error: 'templateName and a non-empty recipients array are required' });
     }
+    const store = storeKey ? stores.byKey(String(storeKey)) : null;
+    if (storeKey && !store) {
+          return res.status(400).json({ error: `Unknown store "${storeKey}" (or its WhatsApp number isn't set up yet)` });
+    }
+    const label = store ? `[broadcast:${store.key}]` : '[broadcast]';
+    const run = (fn) => (store ? store.send(fn) : fn());
 
               // Respond immediately; run the send in the background and log results,
               // since large lists can take a while (we deliberately pace sends below).
-              res.status(202).json({ accepted: recipients.length, message: 'Broadcast started' });
+              res.status(202).json({ accepted: recipients.length, from: store ? store.name : 'default number', message: 'Broadcast started' });
+
+              await run(() => sendAll(recipients, templateName, languageCode, headerImageUrl, label));
+});
+
+async function sendAll(recipients, templateName, languageCode, headerImageUrl, label) {
 
               const results = [];
     for (const recipient of recipients) {
@@ -65,11 +79,11 @@ router.post('/', async (req, res) => {
 
             await whatsapp.sendTemplate(to, templateName, languageCode || 'en_US', components);
                   results.push({ to, status: 'sent' });
-                  console.log(`[broadcast] Sent to ${to}`);
+                  console.log(`${label} Sent to ${to}`);
           } catch (err) {
                   const errMsg = err.response?.data?.error?.message || err.message;
                   results.push({ to, status: 'failed', error: errMsg });
-                  console.error(`[broadcast] Failed for ${to}:`, errMsg);
+                  console.error(`${label} Failed for ${to}:`, errMsg);
           }
           // Pace sends to stay well under WhatsApp's rate limits.
       await delay(1100);
@@ -77,7 +91,7 @@ router.post('/', async (req, res) => {
 
               const sent = results.filter((r) => r.status === 'sent').length;
     const failed = results.length - sent;
-    console.log(`[broadcast] Done. Sent: ${sent}, Failed: ${failed}`);
-});
+    console.log(`${label} Done. Sent: ${sent}, Failed: ${failed}`);
+}
 
 module.exports = router;
