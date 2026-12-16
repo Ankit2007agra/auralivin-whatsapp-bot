@@ -5,7 +5,7 @@
 
 module.exports = {
   // Sent once, the first time a customer messages (or messages after a long gap).
-  greeting: `Hi! 👋 Welcome to Bobells 🧸 Thanks for reaching out.\n\nHow can we help you today? Reply with a number or word:\n1️⃣ Order Tracking - type "track"\n2️⃣ Catalog / Products - type "catalog"\n3️⃣ Register a Complaint - type "complaint"\n4️⃣ Cancel / Return - type "cancel"\n5️⃣ Talk to an Agent - type "agent"`,
+  greeting: `Hi! Welcome to Bobells. Thanks for reaching out.\n\nHow can we help you today? Reply with a number or word:\n1. Order Tracking - type "track"\n2. Catalog / Products - type "catalog"\n3. Register a Complaint - type "complaint"\n4. Cancel / Return - type "cancel"\n5. Talk to an Agent - type "agent"`,
 
   // Keyword-based rules: { match: [array of trigger words, lowercase], reply }
   // Checked top to bottom - the first rule whose `match` list contains a word
@@ -53,11 +53,11 @@ module.exports = {
           {
       match: ['hi', 'hello', 'hey', 'hii', 'namaste'],
       reply:
-        'Hey there! 😊 How can we help you today?',
+        'Hey there! How can we help you today?',
           },
           {
       match: ['thanks', 'thank you', 'thankyou', 'ty'],
-      reply: "You're welcome! Have a great day 🧸",
+      reply: "You're welcome! Have a great day!",
           },
       ],
 
