@@ -119,9 +119,9 @@ router.post('/orders', async (req, res) => {
                             // Safety net: e.g. the cod_order_confirmation template isn't
                             // approved yet - send the normal order confirmation instead
                             // so the customer still hears from us.
-                            if (customerPhone) {
+                            if (customerPhone && store.orderConfirmTemplate) {
                                     await whatsapp
-                                              .sendTemplate(customerPhone, 'order_confirmation', 'en_US', [
+                                              .sendTemplate(customerPhone, store.orderConfirmTemplate, 'en_US', [
                                                 {
                                                           type: 'body',
                                                           parameters: [
@@ -135,9 +135,11 @@ router.post('/orders', async (req, res) => {
                                               .catch((e) => console.error('[shopify] Fallback confirmation failed too:', e.response?.data?.error?.message || e.message));
                             }
                     }
+              } else if (customerPhone && !store.orderConfirmTemplate) {
+                    console.log(`[shopify] ${store.name}: prepaid order ${orderNumber} - no WhatsApp confirmation for this store.`);
               } else if (customerPhone) {
                     try {
-                            await whatsapp.sendTemplate(customerPhone, 'order_confirmation', 'en_US', [
+                            await whatsapp.sendTemplate(customerPhone, store.orderConfirmTemplate, 'en_US', [
                               {
                                           type: 'body',
                                           parameters: [
@@ -161,9 +163,11 @@ router.post('/orders', async (req, res) => {
               // 2) Internal alert to the store owner(s) - plain text is fine here since
               //    it's a reply-less internal notice; still needs a template if this
               //    number hasn't messaged the bot in the last 24h, so we default to one.
+              // Owner alerts always go out from the main (Auralivin/Lovtail) number,
+              // which has the order_confirmation template - also for Bobells orders.
               for (const ownerNumber of OWNER_NUMBERS) {
                     try {
-                            await whatsapp.sendTemplate(ownerNumber, 'order_confirmation', 'en_US', [
+                            await whatsapp.withNumber(whatsapp.DEFAULT_NUMBER, () => whatsapp.sendTemplate(ownerNumber, 'order_confirmation', 'en_US', [
                               {
                                           type: 'body',
                                           parameters: [
@@ -172,7 +176,7 @@ router.post('/orders', async (req, res) => {
                                             { type: 'text', text: total },
                                                       ],
                               },
-                                    ]);
+                                    ]));
                     } catch (err) {
                             console.error(
                                       `[shopify] Failed to alert owner ${ownerNumber}:`,
