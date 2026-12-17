@@ -37,6 +37,7 @@ function delay(ms) {
  *
  * `params` become {{1}}, {{2}}, ... text variables in the template body, in
  * order. Omit `params` (or use []) for templates with no variables.
+ * `buttonParam` (optional, per recipient) fills a dynamic URL button's {{1}}.
  * `headerImageUrl` is required for templates with an image header (a public
  * JPG/PNG link); leave it out for text-only templates.
  */
@@ -75,6 +76,11 @@ async function sendAll(recipients, templateName, languageCode, headerImageUrl, l
                   }
                   if (params.length > 0) {
                             components.push({ type: 'body', parameters: params.map((p) => ({ type: 'text', text: String(p) })) });
+                  }
+                  // Optional per-recipient suffix for a dynamic URL button
+                  // (e.g. "cart/c/abc?key=xyz" for https://www.bobells.com/{{1}}).
+                  if (recipient.buttonParam) {
+                            components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(recipient.buttonParam) }] });
                   }
 
             await whatsapp.sendTemplate(to, templateName, languageCode || 'en_US', components);
