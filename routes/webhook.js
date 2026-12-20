@@ -170,6 +170,8 @@ async function handleEvent(req) {
 
     // Keep it for the web inbox (every message type).
     inbox.recordIncoming(whatsapp.currentPhoneNumberId() || 'default', from, profileName, message);
+    // A person is already handling this chat: tell them the customer wrote again.
+    if (humanHandoffNumbers.has(chatKey(from)) && !isHandoffExpired(chatKey(from))) inbox.attention(chatKey(from));
 
     // Mark the message as read (blue ticks) - nice UX touch.
     whatsapp.markAsRead(messageId).catch((e) =>

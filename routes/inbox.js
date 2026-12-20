@@ -16,6 +16,8 @@
 
 const express = require('express');
 const crypto = require('crypto');
+const path = require('path');
+const push = require('../lib/push');
 const router = express.Router();
 const stores = require('../lib/stores');
 const whatsapp = require('../lib/whatsapp');
@@ -34,22 +36,105 @@ function sameText(a, b) {
   return crypto.timingSafeEqual(x, y);
 }
 
-// Find the store and check the password (HTTP Basic auth).
-router.use('/:store', (req, res, next) => {
+// Login: the inbox app remembers you for 90 days (a cookie made from the
+// password, so changing the password logs every phone out). HTTP Basic auth
+// with the password also works, for scripts.
+const SESSION_DAYS = 90;
+function sessionToken(store, password) {
+  return crypto.createHmac('sha256', password).update(`inbox-session:${store.key}`).digest('hex');
+}
+function cookieName(store) {
+  return `inbox_${store.key}`;
+}
+function readCookie(req, name) {
+  const part = (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(name + '='));
+  return part ? decodeURIComponent(part.slice(name.length + 1)) : '';
+}
+function setSession(res, store, password) {
+  res.set('Set-Cookie', `${cookieName(store)}=${sessionToken(store, password)}; Path=/inbox/${store.key}; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`);
+}
+
+// Files the phone needs to install the app and show alerts: no login needed
+// (they hold nothing private).
+const PUBLIC_DIR = path.join(__dirname, '..', 'public', 'inbox');
+const ICONS = { '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png', '/icon-maskable-512.png': 'icon-maskable-512.png' };
+
+router.use('/:store', express.urlencoded({ extended: false }), (req, res, next) => {
   const store = stores.byKey(req.params.store);
   const password = store && passwordFor(store);
   if (!store || !store.wa?.phoneNumberId || !password) return res.status(404).send('Inbox is not set up.');
-  const header = req.headers.authorization || '';
-  const given = header.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString().split(':').slice(1).join(':') : '';
-  if (!given || !sameText(given, password)) {
-    res.set('WWW-Authenticate', `Basic realm="${store.name} inbox", charset="UTF-8"`);
-    return res.status(401).send('Password needed.');
-  }
   req.store = store;
   req.phoneId = String(store.wa.phoneNumberId);
   res.set('Cache-Control', 'no-store');
-  next();
+
+  if (ICONS[req.path]) {
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(path.join(PUBLIC_DIR, ICONS[req.path]));
+  }
+  if (req.path === '/manifest.webmanifest') return res.type('application/manifest+json').send(manifest(store));
+  if (req.path === '/sw.js') return res.type('application/javascript').set('Service-Worker-Allowed', `/inbox/${store.key}`).send(SERVICE_WORKER);
+
+  // Login form posted.
+  if (req.method === 'POST' && req.path === '/login') {
+    if (sameText(String(req.body?.password || ''), password)) {
+      setSession(res, store, password);
+      return res.redirect(303, `/inbox/${store.key}`);
+    }
+    return res.status(401).type('html').send(loginPage(store, 'Wrong password. Try again.'));
+  }
+  if (req.method === 'POST' && req.path === '/logout') {
+    res.set('Set-Cookie', `${cookieName(store)}=; Path=/inbox/${store.key}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`);
+    return res.redirect(303, `/inbox/${store.key}`);
+  }
+
+  // Already logged in (cookie), or Basic auth.
+  const cookie = readCookie(req, cookieName(store));
+  if (cookie && sameText(cookie, sessionToken(store, password))) return next();
+  const header = req.headers.authorization || '';
+  const given = header.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString().split(':').slice(1).join(':') : '';
+  if (given && sameText(given, password)) return next();
+
+  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Logged out. Reload the page and log in again.' });
+  return res.status(401).type('html').send(loginPage(store, ''));
 });
+
+function manifest(store) {
+  return JSON.stringify({
+    name: `${store.name} Inbox`,
+    short_name: `${store.name} Inbox`,
+    description: `Answer ${store.name} WhatsApp customers`,
+    id: `/inbox/${store.key}`,
+    start_url: `/inbox/${store.key}`,
+    scope: `/inbox/${store.key}`,
+    display: 'standalone',
+    orientation: 'portrait',
+    background_color: '#ffffff',
+    theme_color: '#075e54',
+    icons: [
+      { src: `/inbox/${store.key}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: `/inbox/${store.key}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: `/inbox/${store.key}/icon-maskable-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  });
+}
+
+function loginPage(store, error) {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<meta name="theme-color" content="#075e54">
+<link rel="manifest" href="/inbox/${store.key}/manifest.webmanifest">
+<link rel="icon" href="/inbox/${store.key}/icon-192.png">
+<title>${store.name} inbox</title>
+<style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f0f2f5;display:flex;align-items:center;justify-content:center;min-height:100vh}
+form{background:#fff;padding:28px 24px;border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,.12);width:min(340px,90vw);text-align:center}
+img{width:72px;height:72px}h1{font-size:19px;margin:10px 0 18px}input{width:100%;box-sizing:border-box;font-size:16px;padding:12px;border:1px solid #ccc;border-radius:8px}
+button{width:100%;margin-top:12px;font-size:16px;padding:12px;border:0;border-radius:8px;background:#008069;color:#fff}p{color:#b3261e;font-size:14px}</style></head>
+<body><form method="post" action="/inbox/${store.key}/login">
+<img src="/inbox/${store.key}/icon-192.png" alt=""><h1>${store.name} inbox</h1>
+${error ? `<p>${error}</p>` : ''}
+<input type="password" name="password" placeholder="Password" autocomplete="current-password" autofocus required>
+<button type="submit">Log in</button></form></body></html>`;
+}
 
 function chatKey(req) {
   return inbox.key(req.phoneId, String(req.params.customer).replace(/\D/g, ''));
@@ -129,9 +214,64 @@ router.get('/:store/api/media/:id', async (req, res) => {
   }
 });
 
+router.get('/:store/api/push-key', (req, res) => {
+  res.json({ publicKey: push.publicKey(req.store), phones: push.count(req.store) });
+});
+
+router.post('/:store/api/push-subscribe', express.json(), (req, res) => {
+  try {
+    const phones = push.subscribe(req.store, req.body);
+    res.json({ ok: true, phones });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/:store/api/push-test', async (req, res) => {
+  const sent = await push.notify(req.store, {
+    title: `${req.store.name} inbox: test alert`,
+    body: 'Alerts are working. You will get one like this when a customer needs an agent.',
+    tag: 'test',
+    url: `/inbox/${req.store.key}`,
+  });
+  res.json({ ok: true, sent });
+});
+
 router.get('/:store', (req, res) => {
   res.type('html').send(PAGE.replace(/__STORE_NAME__/g, req.store.name).replace(/__STORE_KEY__/g, req.store.key));
 });
+
+// Service worker: shows the alerts and opens the chat when one is tapped.
+const SERVICE_WORKER = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: 'Inbox', body: event.data && event.data.text() }; }
+  const base = self.registration.scope.replace(/\\/?$/, '/');
+  event.waitUntil(self.registration.showNotification(d.title || 'New message', {
+    body: d.body || '',
+    tag: d.tag || 'inbox',
+    renotify: true,
+    icon: base + 'icon-192.png',
+    badge: base + 'icon-192.png',
+    data: { url: d.url || base },
+    vibrate: [200, 100, 200],
+  }));
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data && event.notification.data.url || self.registration.scope, self.location.origin).href;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if (w.url.startsWith(self.registration.scope.replace(/\\/$/, ''))) { await w.focus(); w.postMessage({ open: url }); return; }
+    }
+    await self.clients.openWindow(url);
+  })());
+});
+`;
 
 const PAGE = `<!DOCTYPE html>
 <html lang="en">
@@ -140,12 +280,19 @@ const PAGE = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>__STORE_NAME__ inbox</title>
+<meta name="theme-color" content="#075e54">
+<link rel="manifest" href="/inbox/__STORE_KEY__/manifest.webmanifest">
+<link rel="icon" href="/inbox/__STORE_KEY__/icon-192.png">
+<link rel="apple-touch-icon" href="/inbox/__STORE_KEY__/icon-192.png">
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; color: #111b21; height: 100vh; display: flex; flex-direction: column; }
   header { background: #075e54; color: #fff; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
   header h1 { font-size: 17px; margin: 0; flex: 1; }
   header label { font-size: 13px; display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  header .hbtn { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.6); padding: 5px 10px; font-size: 12px; }
+  #alertBar { display: none; background: #fff3cd; color: #5c4400; padding: 10px 14px; font-size: 14px; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #alertBar span { flex: 1; min-width: 180px; }
   main { flex: 1; display: flex; min-height: 0; }
   #list { width: 340px; background: #fff; border-right: 1px solid #ddd; overflow-y: auto; }
   .item { padding: 12px 14px; border-bottom: 1px solid #f0f0f0; cursor: pointer; }
@@ -192,7 +339,11 @@ const PAGE = `<!DOCTYPE html>
 <header>
   <h1>__STORE_NAME__ WhatsApp inbox</h1>
   <label><input type="checkbox" id="onlyAgent"> Needs agent only</label>
+  <button class="hbtn" id="installBtn" style="display:none">Install app</button>
+  <button class="hbtn" id="testBtn" style="display:none">Test alert</button>
+  <form method="post" action="/inbox/__STORE_KEY__/logout" style="margin:0"><button class="hbtn" type="submit">Log out</button></form>
 </header>
+<div id="alertBar"><span id="alertText">Get a phone alert when a customer needs an agent.</span><button class="primary" id="alertBtn">Turn on alerts</button></div>
 <main>
   <div id="list"><div class="empty">Loading...</div></div>
   <div id="chat">
@@ -330,7 +481,73 @@ document.getElementById('doneBtn').onclick = async () => {
 document.getElementById('back').onclick = () => { document.body.classList.remove('open'); current = null; renderList(); };
 document.getElementById('onlyAgent').onchange = renderList;
 
+// ---- App install + phone alerts ----
+const SCOPE = '/inbox/__STORE_KEY__';
+let swReg = null;
+function b64ToBytes(b64) {
+  const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - b64.length % 4) % 4));
+  return Uint8Array.from(s, c => c.charCodeAt(0));
+}
+async function sendSubscription(sub) {
+  await api('/push-subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
+  document.getElementById('testBtn').style.display = '';
+}
+async function setupAlerts(ask) {
+  const bar = document.getElementById('alertBar'), txt = document.getElementById('alertText'), btn = document.getElementById('alertBtn');
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    bar.style.display = 'flex'; txt.textContent = 'This browser cannot show alerts. On Android, open this page in Chrome.'; btn.style.display = 'none'; return;
+  }
+  if (Notification.permission === 'denied') {
+    bar.style.display = 'flex'; txt.textContent = 'Alerts are blocked. Allow notifications for this app in your phone settings, then reopen it.'; btn.style.display = 'none'; return;
+  }
+  if (Notification.permission !== 'granted' && !ask) { bar.style.display = 'flex'; return; }
+  try {
+    if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') { bar.style.display = 'flex'; return; }
+    const { publicKey } = await api('/push-key');
+    let sub = await swReg.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const have = btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+      if (have !== publicKey) { await sub.unsubscribe(); sub = null; }
+    }
+    if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    await sendSubscription(sub);
+    bar.style.display = 'none';
+  } catch (e) {
+    bar.style.display = 'flex'; txt.textContent = 'Could not turn on alerts: ' + e.message;
+  }
+}
+document.getElementById('alertBtn').onclick = () => setupAlerts(true);
+document.getElementById('testBtn').onclick = async () => {
+  try { const r = await api('/push-test', { method: 'POST' }); if (!r.sent) alert('No phone is signed up for alerts yet.'); } catch (e) { alert(e.message); }
+};
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; document.getElementById('installBtn').style.display = ''; });
+document.getElementById('installBtn').onclick = async () => {
+  if (!installEvent) return;
+  installEvent.prompt(); await installEvent.userChoice; installEvent = null;
+  document.getElementById('installBtn').style.display = 'none';
+};
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register(SCOPE + '/sw.js', { scope: SCOPE }).then(async (reg) => {
+    await navigator.serviceWorker.ready;
+    swReg = reg;
+    setupAlerts(false);
+  }).catch(e => {
+    console.warn('service worker', e);
+    const bar = document.getElementById('alertBar');
+    bar.style.display = 'flex';
+    document.getElementById('alertText').textContent = 'Alerts could not start in this browser. On Android, open this page in Chrome.';
+    document.getElementById('alertBtn').style.display = 'none';
+  });
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    const c = e.data && e.data.open && new URL(e.data.open).searchParams.get('c');
+    if (c) openChat(c);
+  });
+} else { setupAlerts(false); }
+
 loadList();
+const startChat = new URLSearchParams(location.search).get('c');
+if (startChat) openChat(startChat.replace(/\\D/g, ''));
 setInterval(() => { loadList(); refreshChat(); }, 8000);
 </script>
 </body>
