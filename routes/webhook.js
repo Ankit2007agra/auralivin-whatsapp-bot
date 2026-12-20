@@ -13,6 +13,8 @@ const abandonedCart = require('../lib/abandonedCart');
 // team) when it doesn't know. See lib/ai.js and lib/knowledge.js.
 const ai = require('../lib/ai');
 const excluded = require('../config/excludedSenders');
+// Web inbox (routes/inbox.js) - keeps chats so the team can answer them.
+const inbox = require('../lib/inbox');
 
 const VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN;
 
@@ -33,6 +35,13 @@ const awaitingOrderNumber = new Set();
 // timestamp (ms) they were handed off, used for the safety-net expiry below.
 // In-memory only, same caveat as above.
 const humanHandoffNumbers = new Map();
+
+// Hand a chat to the team: the bot goes silent in it, and the web inbox
+// shows it under "Needs agent".
+function handOff(chat, reason) {
+  humanHandoffNumbers.set(chat, Date.now());
+  inbox.flagAgent(chat, reason);
+}
 
 // If a customer has been sitting in human-handoff for longer than this with
 // no one clearing it, the bot resumes normal auto-replies automatically -
@@ -159,6 +168,9 @@ async function handleEvent(req) {
       return;
     }
 
+    // Keep it for the web inbox (every message type).
+    inbox.recordIncoming(whatsapp.currentPhoneNumberId() || 'default', from, profileName, message);
+
     // Mark the message as read (blue ticks) - nice UX touch.
     whatsapp.markAsRead(messageId).catch((e) =>
       console.error('[webhook] markAsRead failed:', e.response?.data || e.message)
@@ -183,7 +195,7 @@ async function handleEvent(req) {
       const chat = chatKey(from);
       remember(chat, 'user', `[sent a ${message.type}${caption ? `: ${caption}` : ''}]`);
       if (!humanHandoffNumbers.has(chat) || isHandoffExpired(chat)) {
-        humanHandoffNumbers.set(chat, Date.now());
+        handOff(chat, `sent a ${{ image: 'photo', audio: 'voice note', document: 'file' }[message.type] || message.type}`);
       }
       console.log(`[webhook] ${from} sent a ${message.type} - left for the team, bot silent in this chat.`);
       return;
@@ -326,7 +338,7 @@ async function buildReply(from, text) {
   if (result.handoff) {
     // The AI doesn't know / a person should handle this. Say nothing and
     // leave the chat to the team (they see it in the WhatsApp Business app).
-    humanHandoffNumbers.set(from, Date.now());
+    handOff(from, result.reason || 'bot could not answer');
     console.log(`[webhook] AI handed ${from} to the team (${result.reason || 'no reason'}): "${text}"`);
     return null;
   }
@@ -345,7 +357,7 @@ function keywordRuleReply(from, lower) {
       if (rule.humanHandoff) {
         // Customer wants a real person. Send the one canned
         // "connecting you" message, then go silent in this chat.
-        humanHandoffNumbers.set(from, Date.now());
+        handOff(from, 'asked for an agent');
       }
       return rule.reply;
     }
@@ -386,5 +398,20 @@ async function orderStatusReply(text) {
   }
   return "We couldn't find an order with that number. Please double-check it and send it again, or type \"agent\" to reach our support team.";
 }
+
+// Used by the web inbox (routes/inbox.js).
+router.chatState = {
+  /** True while the bot is silent in this chat (a person is handling it). */
+  isPaused: (chat) => humanHandoffNumbers.has(chat) && !isHandoffExpired(chat),
+  /** The team answered from the inbox: bot stays silent for 24h, like a reply from the app. */
+  teamReplied: (chat, text) => {
+    humanHandoffNumbers.set(chat, Date.now());
+    awaitingOrderNumber.delete(chat);
+    greetedNumbers.add(chat);
+    remember(chat, 'assistant', `[Team] ${text}`);
+  },
+  pause: (chat) => humanHandoffNumbers.set(chat, Date.now()),
+  resume: (chat) => humanHandoffNumbers.delete(chat),
+};
 
 module.exports = router;
