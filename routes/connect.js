@@ -35,8 +35,9 @@ pre{background:#f4f4f4;padding:12px;border-radius:6px;white-space:pre-wrap;word-
 <body>
 <h1>Connect Bobells WhatsApp</h1>
 <p>Click the button, sign in with the Facebook account that manages Bobells, choose the <b>Bobells</b> business,
-then choose to connect your <b>existing WhatsApp Business app</b> number (+91 91932 21469) and scan the QR code
-from the WhatsApp Business app on your phone.</p>
+then enter your <b>existing WhatsApp Business app</b> number (+91 91932 21469). The WhatsApp Business app on your phone
+gets a message from Facebook Business: tap <b>Connect</b>, then <b>Confirm</b> to share chat history, and paste the code
+it shows back into the Facebook window. Keep this tab open until the box below shows a result.</p>
 <p><button id="go" disabled>Loading...</button></p>
 <pre id="out">Waiting.</pre>
 <script>
@@ -65,7 +66,8 @@ window.fbAsyncInit = function(){
       if (resp.authResponse && resp.authResponse.code) { code = resp.authResponse.code; send(); }
       else show('Sign-up window closed without finishing.');
     }, {config_id: '${configId}', response_type: 'code', override_default_response_type: true,
-        extras: {setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3'}});
+        extras: {version: 'v5', setup: {}, featureType: 'whatsapp_business_app_onboarding'}});
+    // v5: WhatsApp Business app (coexistence) onboarding is on by default; v2/v3 retired 15 Oct 2026.
   };
 };
 </script>
