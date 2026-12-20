@@ -8,6 +8,7 @@
 //   GET      /cron/cod-reminders           - COD confirmation reminders
 //   GET      /cron/abandoned-carts         - abandoned-cart WhatsApp reminders
 //   GET      /connect/bobells              - link the Bobells WhatsApp Business app number (coexistence)
+//   GET      /inbox/bobells                - web inbox: read and answer Bobells chats (BOBELLS_INBOX_PASSWORD)
 
 require('dotenv').config();
 const express = require('express');
@@ -17,6 +18,7 @@ const broadcastRoute = require('./routes/broadcast');
 const shopifyWebhookRoute = require('./routes/shopifyWebhook');
 const razorpayWebhookRoute = require('./routes/razorpayWebhook');
 const connectRoute = require('./routes/connect');
+const inboxRoute = require('./routes/inbox');
 const cod = require('./lib/cod');
 const abandonedCart = require('./lib/abandonedCart');
 
@@ -33,6 +35,7 @@ app.use('/webhook/razorpay', razorpayWebhookRoute);
 app.use('/webhook', webhookRoute);
 app.use('/broadcast', broadcastRoute);
 app.use('/connect', connectRoute);
+app.use('/inbox', inboxRoute);
 
 app.get('/', (_req, res) => {
             res.send('Auralivin & Lovtail WhatsApp automation is running.');
