@@ -21,6 +21,7 @@ const connectRoute = require('./routes/connect');
 const inboxRoute = require('./routes/inbox');
 const cod = require('./lib/cod');
 const abandonedCart = require('./lib/abandonedCart');
+const inboxStore = require('./lib/inboxStore');
 
 const app = express();
 
@@ -92,11 +93,21 @@ function startScheduler() {
             console.log(`[timer] Sweeps every 10 min${selfUrl ? `, self-ping ${selfUrl}` : ' (no RENDER_EXTERNAL_URL - no self-ping)'}`);
 }
 
+// Bring back the saved inbox chats first (at most 20 seconds), and save them
+// one last time when Render stops this copy of the server.
+const loaded = inboxStore
+            .start(webhookRoute.chatState.restore)
+            .catch((e) => console.error('[inbox] loading saved chats failed:', e.message));
+process.once('SIGTERM', async () => {
+            await Promise.race([inboxStore.flush().catch(() => {}), new Promise((r) => setTimeout(r, 15000))]);
+            process.exit(0);
+});
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+Promise.race([loaded, new Promise((r) => setTimeout(r, 20000))]).then(() => app.listen(PORT, () => {
             startScheduler();
             console.log(`Auralivin WhatsApp bot listening on port ${PORT}`);
             if (!process.env.WHATSAPP_TOKEN) {
                               console.warn('WARNING: WHATSAPP_TOKEN is not set - copy .env.example to .env and fill it in.');
             }
-});
+}));
