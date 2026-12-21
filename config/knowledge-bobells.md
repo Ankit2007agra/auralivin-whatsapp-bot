@@ -11,6 +11,15 @@
 - Contact: bobellskids@gmail.com (replies within 1-2 working days), WhatsApp 9193221469.
 - Payment: online through Razorpay (UPI, cards, net banking, wallets). Cash on Delivery may be available on orders up to ₹10,000. COD charge: ₹100 on orders up to ₹2,000, ₹200 on orders above ₹2,000 up to ₹10,000. Orders above ₹10,000 must be paid online. Checkout shows whether COD is available.
 
+## Products
+- Recommended age, size, materials, care and assembly differ by product and are on each product's page.
+- "Grow With Me" furniture is designed to adapt as the child grows, so it stays useful for longer.
+
+## Bulk orders
+- For preschools, daycares, play areas, hotels and families. Any mix of Bobells products counts.
+- Bulk discounts for 5 or more items come off automatically in the cart while they are listed as a running offer. A bulk discount replaces the offers based on order value; they don't add up.
+- 20 or more items: request a custom quote before ordering at https://www.bobells.com/pages/bulk-orders
+
 ## Orders & shipping
 - Free delivery on orders placed on bobells.com.
 - Orders are generally delivered within 10-15 days from order confirmation. It can vary by location, product availability and courier operations.
