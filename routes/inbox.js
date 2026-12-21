@@ -6,6 +6,7 @@
 //   GET  /inbox/bobells/api/chats                chat list
 //   GET  /inbox/bobells/api/chats/:customer      one conversation
 //   POST /inbox/bobells/api/chats/:customer/reply   { text }
+//   POST /inbox/bobells/api/chats/:customer/file    a photo, video or PDF (raw body)
 //   POST /inbox/bobells/api/chats/:customer/bot     { on: true|false }
 //   POST /inbox/bobells/api/chats/:customer/done
 //   GET  /inbox/bobells/api/media/:id            customer's photo / voice note / file
@@ -23,6 +24,7 @@ const stores = require('../lib/stores');
 const whatsapp = require('../lib/whatsapp');
 const inbox = require('../lib/inbox');
 const webhook = require('./webhook');
+const ai = require('../lib/ai');
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -157,7 +159,7 @@ function summary(chat) {
 }
 
 router.get('/:store/api/chats', (req, res) => {
-  res.json({ store: req.store.name, chats: inbox.list(req.phoneId).map(summary) });
+  res.json({ store: req.store.name, chats: inbox.list(req.phoneId).map(summary), aiProblem: ai.problem() });
 });
 
 router.get('/:store/api/chats/:customer', (req, res) => {
@@ -179,12 +181,50 @@ router.post('/:store/api/chats/:customer/reply', async (req, res) => {
     inbox.markDone(key);
     res.json({ ok: true });
   } catch (err) {
-    const e = err.response?.data?.error;
-    console.error('[inbox] reply failed:', e || err.message);
-    let message = e?.error_data?.details || e?.message || err.message;
-    if (e?.code === 131047) message = 'More than 24 hours since the customer last wrote. WhatsApp only allows a template message now.';
-    res.status(502).json({ error: message });
+    res.status(502).json({ error: sendError(err) });
   }
+});
+
+function sendError(err) {
+  const e = err.response?.data?.error;
+  console.error('[inbox] reply failed:', e || err.message);
+  if (e?.code === 131047) return 'More than 24 hours since the customer last wrote. WhatsApp only allows a template message now.';
+  return e?.error_data?.details || e?.message || err.message;
+}
+
+function headerText(req, name) {
+  try {
+    return decodeURIComponent(req.get(name) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+// A photo, video or PDF for the customer. The file is the request body; its
+// name and caption come in the X-File-Name / X-Caption headers.
+router.post('/:store/api/chats/:customer/file', express.raw({ type: () => true, limit: '17mb' }), async (req, res) => {
+  const key = chatKey(req);
+  const chat = inbox.get(key);
+  if (!chat) return res.status(404).json({ error: 'No such chat' });
+  const mimeType = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const file = Buffer.isBuffer(req.body) ? req.body : null;
+  const problem = whatsapp.mediaProblem(mimeType, file?.length);
+  if (problem) return res.status(400).json({ error: problem });
+  const caption = headerText(req, 'x-caption').slice(0, 1024);
+  const filename = headerText(req, 'x-file-name').replace(/[\\/\r\n"]/g, '_').slice(-100);
+  try {
+    await req.store.send(() => whatsapp.sendMedia(chat.customer, { data: file, mimeType, filename, caption }, { by: 'agent' }));
+    webhook.chatState.teamReplied(key, `[sent a ${mimeType.split('/')[0] === 'application' ? 'PDF' : mimeType.split('/')[0]}${caption ? `: ${caption}` : ''}]`);
+    inbox.markDone(key);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(502).json({ error: sendError(err) });
+  }
+});
+// Too big for the limit above.
+router.use((err, _req, res, next) => {
+  if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'This file is too big. WhatsApp allows photos up to 5 MB and videos up to 16 MB.' });
+  return next(err);
 });
 
 router.post('/:store/api/chats/:customer/bot', (req, res) => {
@@ -292,6 +332,7 @@ const PAGE = `<!DOCTYPE html>
   header label { font-size: 13px; display: flex; gap: 6px; align-items: center; cursor: pointer; }
   header .hbtn { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.6); padding: 5px 10px; font-size: 12px; }
   #alertBar { display: none; background: #fff3cd; color: #5c4400; padding: 10px 14px; font-size: 14px; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #aiBar { display: none; background: #fde2e1; color: #8c1d18; padding: 10px 14px; font-size: 14px; }
   #alertBar span { flex: 1; min-width: 180px; }
   main { flex: 1; display: flex; min-height: 0; }
   #list { width: 340px; background: #fff; border-right: 1px solid #ddd; overflow-y: auto; }
@@ -324,6 +365,11 @@ const PAGE = `<!DOCTYPE html>
   .msg audio, .msg video { max-width: 100%; }
   #compose { display: flex; gap: 8px; padding: 10px; background: #f0f2f5; border-top: 1px solid #ddd; }
   #compose textarea { flex: 1; resize: none; height: 46px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font: inherit; font-size: 14px; }
+  #compose #attach { padding: 0; width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; flex: none; }
+  #preview { display: none; align-items: center; gap: 10px; padding: 10px 12px; background: #fff; border-top: 1px solid #ddd; font-size: 13px; }
+  #preview img, #preview video { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; background: #eee; }
+  #preview span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .failed { color: #b3261e; font-size: 12px; margin-top: 3px; }
   #note { padding: 6px 12px; font-size: 13px; color: #b3261e; background: #fff; display: none; }
   .empty { color: #667781; text-align: center; margin-top: 40px; font-size: 14px; padding: 0 20px; }
   @media (max-width: 760px) {
@@ -343,6 +389,7 @@ const PAGE = `<!DOCTYPE html>
   <button class="hbtn" id="testBtn" style="display:none">Test alert</button>
   <form method="post" action="/inbox/__STORE_KEY__/logout" style="margin:0"><button class="hbtn" type="submit">Log out</button></form>
 </header>
+<div id="aiBar"></div>
 <div id="alertBar"><span id="alertText">Get a phone alert when a customer needs an agent.</span><button class="primary" id="alertBtn">Turn on alerts</button></div>
 <main>
   <div id="list"><div class="empty">Loading...</div></div>
@@ -355,7 +402,10 @@ const PAGE = `<!DOCTYPE html>
     </div>
     <div id="msgs"><div class="empty">Chats appear here when customers message __STORE_NAME__. Chats that need a person are marked "Needs agent".</div></div>
     <div id="note"></div>
+    <div id="preview"></div>
     <div id="compose">
+      <input type="file" id="file" accept="image/*,video/mp4,video/3gpp,application/pdf" hidden>
+      <button id="attach" aria-label="Attach a photo, video or PDF" title="Photo, video or PDF" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
       <textarea id="text" placeholder="Type a reply (no emojis are sent for __STORE_NAME__)" disabled></textarea>
       <button class="primary" id="send" disabled>Send</button>
     </div>
@@ -387,6 +437,9 @@ async function loadList() {
   try {
     const data = await api('/chats');
     chats = data.chats;
+    const aiBar = document.getElementById('aiBar');
+    aiBar.style.display = data.aiProblem ? 'block' : 'none';
+    aiBar.textContent = data.aiProblem ? 'The bot cannot answer normal questions right now. ' + data.aiProblem : '';
     renderList();
   } catch (e) { document.getElementById('list').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
 }
@@ -409,12 +462,16 @@ function renderList() {
 }
 
 function mediaHtml(m) {
-  const src = BASE + '/media/' + m.mediaId;
-  if (m.type === 'image' || m.type === 'sticker') return '<a href="' + src + '" target="_blank"><img src="' + src + '" alt="photo"></a>';
+  const src = m.link ? esc(m.link) : BASE + '/media/' + m.mediaId;
+  if (m.type === 'image' || m.type === 'sticker') return '<a href="' + src + '" target="_blank"><img src="' + src + '" alt="Photo (no longer available if it does not show)"></a>';
   if (m.type === 'audio') return '<audio controls src="' + src + '"></audio>';
   if (m.type === 'video') return '<video controls src="' + src + '"></video>';
   return '<a href="' + src + '" target="_blank">Open ' + esc(m.type) + '</a>';
 }
+
+const STATUS = { sent: 'Sent', delivered: 'Delivered', read: 'Read' };
+let sending = false;
+let stick = false; // scroll down after our own message
 
 function renderChat() {
   const c = currentData;
@@ -428,19 +485,31 @@ function renderChat() {
   note.style.display = c.canReply ? 'none' : 'block';
   note.textContent = 'More than 24 hours since this customer last wrote, so WhatsApp will not deliver a normal reply. Wait for them to message again.';
   document.getElementById('text').disabled = !c.canReply;
-  document.getElementById('send').disabled = !c.canReply;
+  document.getElementById('send').disabled = !c.canReply || sending;
+  document.getElementById('attach').disabled = !c.canReply || sending;
   const box = document.getElementById('msgs');
+  // Redraw only when something changed, so a playing video is not cut off.
+  const look = c.customer + JSON.stringify(c.messages);
+  if (box.dataset.look === look) return;
+  box.dataset.look = look;
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   box.innerHTML = c.messages.map(m => {
     const who = m.dir === 'in' ? '' : (m.by === 'agent' ? 'You' : 'Bot');
-    const body = (m.mediaId ? mediaHtml(m) : '') + (m.text ? '<div>' + esc(m.text) + '</div>' : (!m.mediaId && m.type !== 'text' ? '<div>[' + esc(m.type) + ']</div>' : ''));
-    return '<div class="msg ' + m.dir + (m.by === 'bot' ? ' bot' : '') + '">' + body + '<div class="meta">' + (who ? who + ' · ' : '') + when(m.at) + '</div></div>';
+    const body = (m.mediaId || m.link ? mediaHtml(m) : '') + (m.text ? '<div>' + esc(m.text) + '</div>' : (!m.mediaId && !m.link && m.type !== 'text' ? '<div>[' + esc(m.type) + ']</div>' : ''));
+    return '<div class="msg ' + m.dir + (m.by === 'bot' ? ' bot' : '') + '">' + body + '<div class="meta">' + (who ? who + ' · ' : '') + when(m.at) + (STATUS[m.status] ? ' · ' + STATUS[m.status] : '') + '</div>' + (m.status === 'failed' ? '<div class="failed">Not delivered' + (m.error ? ': ' + esc(m.error) : '') + '</div>' : '') + '</div>';
   }).join('');
-  if (atBottom || box.dataset.c !== c.customer) box.scrollTop = box.scrollHeight;
+  if (atBottom || stick || box.dataset.c !== c.customer) {
+    const down = () => { box.scrollTop = box.scrollHeight; };
+    down();
+    // Photos get their height only once loaded.
+    box.querySelectorAll('img').forEach(i => { if (!i.complete) i.addEventListener('load', down, { once: true }); });
+  }
+  stick = false;
   box.dataset.c = c.customer;
 }
 
 async function openChat(customer) {
+  if (customer !== current) clearFile();
   current = customer;
   document.body.classList.add('open');
   try { currentData = await api('/chats/' + customer); renderChat(); } catch (e) { alert(e.message); }
@@ -452,7 +521,75 @@ async function refreshChat() {
   try { currentData = await api('/chats/' + current); renderChat(); } catch (e) {}
 }
 
+// ---- Photo, video or PDF to send ----
+const MB = 1024 * 1024;
+let picked = null; // { blob, name, url }
+function clearFile() {
+  if (picked) URL.revokeObjectURL(picked.url);
+  picked = null;
+  const p = document.getElementById('preview');
+  p.style.display = 'none'; p.innerHTML = '';
+  document.getElementById('file').value = '';
+  document.getElementById('text').placeholder = document.getElementById('text').dataset.hint;
+}
+// Phone photos are often too big (or HEIC): send a normal-size JPG.
+async function toJpeg(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(bmp.width * scale); cv.height = Math.round(bmp.height * scale);
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  g.drawImage(bmp, 0, 0, cv.width, cv.height);
+  return new Promise((ok, no) => cv.toBlob(b => b ? ok(b) : no(new Error('empty')), 'image/jpeg', 0.85));
+}
+function showPreview(html) {
+  const p = document.getElementById('preview');
+  p.style.display = 'flex'; p.innerHTML = html;
+  const x = document.getElementById('removeFile');
+  if (x) x.onclick = clearFile;
+}
+document.getElementById('text').dataset.hint = document.getElementById('text').placeholder;
+document.getElementById('attach').onclick = () => document.getElementById('file').click();
+document.getElementById('file').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const chat = current;
+  clearFile();
+  let blob = f, name = f.name;
+  if (f.type.startsWith('image/')) {
+    try { blob = await toJpeg(f); name = name.replace(/\\.[^.]*$/, '') + '.jpg'; }
+    catch (err) { alert('This photo could not be opened. Try a JPG or PNG photo.'); return; }
+  } else if (!['video/mp4', 'video/3gpp', 'application/pdf'].includes(f.type)) {
+    alert('Only photos, MP4 videos and PDF files can be sent.'); return;
+  }
+  if (blob.size > 16 * MB) { alert('This file is ' + Math.round(blob.size / MB) + ' MB. WhatsApp allows up to 16 MB. For a video, trim it or lower its quality first.'); return; }
+  if (chat !== current) return;
+  picked = { blob, name, url: URL.createObjectURL(blob) };
+  const thumb = blob.type.startsWith('image/') ? '<img src="' + picked.url + '" alt="">' : blob.type.startsWith('video/') ? '<video src="' + picked.url + '" muted></video>' : '';
+  showPreview(thumb + '<span>' + esc(name) + ' (' + (blob.size < MB ? Math.ceil(blob.size / 1024) + ' KB' : (blob.size / MB).toFixed(1) + ' MB') + ')</span><button id="removeFile">Remove</button>');
+  document.getElementById('text').placeholder = 'Add a caption (optional)';
+};
+async function sendFile() {
+  const t = document.getElementById('text'), chat = current, file = picked;
+  sending = true;
+  document.getElementById('send').disabled = document.getElementById('attach').disabled = true;
+  document.getElementById('send').textContent = 'Sending...';
+  try {
+    await api('/chats/' + chat + '/file', { method: 'POST', body: file.blob, headers: {
+      'Content-Type': file.blob.type, 'X-File-Name': encodeURIComponent(file.name), 'X-Caption': encodeURIComponent(t.value.trim()) } });
+    if (picked === file) { t.value = ''; clearFile(); }
+  } catch (e) { alert('Not sent: ' + e.message); }
+  sending = false;
+  document.getElementById('send').textContent = 'Send';
+  stick = true;
+  await refreshChat();
+  loadList();
+}
+
 document.getElementById('send').onclick = async () => {
+  if (sending) return;
+  if (picked) return sendFile();
   const t = document.getElementById('text');
   const text = t.value.trim();
   if (!text || !current) return;
@@ -461,6 +598,7 @@ document.getElementById('send').onclick = async () => {
   try {
     await api('/chats/' + current + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
     t.value = '';
+    stick = true;
     await refreshChat();
     loadList();
   } catch (e) { alert('Not sent: ' + e.message); }
@@ -478,7 +616,7 @@ document.getElementById('doneBtn').onclick = async () => {
   await api('/chats/' + current + '/done', { method: 'POST' }).catch(e => alert(e.message));
   refreshChat(); loadList();
 };
-document.getElementById('back').onclick = () => { document.body.classList.remove('open'); current = null; renderList(); };
+document.getElementById('back').onclick = () => { clearFile(); document.body.classList.remove('open'); current = null; renderList(); };
 document.getElementById('onlyAgent').onchange = renderList;
 
 // ---- App install + phone alerts ----

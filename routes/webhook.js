@@ -40,6 +40,7 @@ const humanHandoffNumbers = new Map();
 // shows it under "Needs agent".
 function handOff(chat, reason) {
   humanHandoffNumbers.set(chat, Date.now());
+  inbox.setPaused(chat, Date.now());
   inbox.flagAgent(chat, reason);
 }
 
@@ -77,6 +78,17 @@ function remember(number, role, content) {
 }
 function historyFor(number) {
   return (chatHistory.get(number) || []).map(({ role, content }) => ({ role, content }));
+}
+
+// Chats whose last message nobody answered, and product photos to send with
+// the next answer (both only live while one message is being handled).
+const unanswered = new Set();
+const replyPhotos = new Map();
+
+// "ok", "thanks", a lone emoji... need no answer, so no alert either.
+function isSmallTalk(text) {
+  const words = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  return words.every((w) => /^(o*k+|okay|oky|okk+|k|h*m+|thanks|thanku|thank|thankyou|you|u|so|much|very|ji|fine|good|great|nice|yes|no|done|sure|theek|thik|hai|acha|accha|haan|ha|oh|bye|welcome)$/.test(w));
 }
 
 // Messages of this many words or fewer ("hi", "track", "2", "agent") go
@@ -136,10 +148,18 @@ async function handleEvent(req) {
       return;
     }
 
+    // Delivery reports for messages we sent: shown in the web inbox.
+    for (const st of value?.statuses || []) {
+      const problem = st.errors?.[0];
+      const why = problem && (problem.error_data?.details || problem.title || problem.message);
+      inbox.recordStatus(whatsapp.currentPhoneNumberId() || 'default', st.recipient_id, st.id, st.status, why);
+      if (st.status === 'failed') console.warn(`[webhook] Message to ${st.recipient_id} was not delivered: ${why || 'no reason given'}`);
+    }
+
     const message = value?.messages?.[0];
 
     if (!message) {
-      // Could be a status update (delivered/read) - nothing to do.
+      // Only a status update (delivered/read) - handled above.
       return;
     }
 
@@ -221,10 +241,24 @@ async function handleEvent(req) {
       // handoff, or their message didn't match a keyword (see the
       // "no match" comment in buildReply below) - nothing to send.
       console.log(`[webhook] Staying silent for ${from}: "${text}"`);
+      // Nobody answered this customer: show it to the team. The bot is not
+      // paused, so the menu keeps working in this chat.
+      if (unanswered.delete(chat) && !isSmallTalk(text)) inbox.flagAgent(chat, 'bot could not answer');
       return;
     }
 
-    await whatsapp.sendText(from, reply);
+    unanswered.delete(chat);
+    const photo = replyPhotos.get(chat);
+    replyPhotos.delete(chat);
+    let sentPhoto = false;
+    if (photo) {
+      // Photo with the answer as its caption (WhatsApp allows 1024 characters).
+      sentPhoto = await whatsapp
+        .sendImageLink(from, photo, reply.length <= 1000 ? reply : '')
+        .then(() => reply.length <= 1000)
+        .catch((e) => console.error('[webhook] product photo not sent:', e.response?.data?.error?.message || e.message) || false);
+    }
+    if (!sentPhoto) await whatsapp.sendText(from, reply);
     remember(chat, 'assistant', reply);
     console.log(`[webhook] Auto-replied to ${from}: "${text}" -> "${reply.slice(0, 60)}..."`);
   } catch (err) {
@@ -284,6 +318,7 @@ async function buildReply(from, text) {
   if (humanHandoffNumbers.has(from)) {
     if (MENU_RESET_KEYWORDS.includes(lower)) {
       humanHandoffNumbers.delete(from);
+      inbox.setPaused(from, 0);
       return rules.greeting;
     }
     if (isHandoffExpired(from)) {
@@ -295,6 +330,13 @@ async function buildReply(from, text) {
       // send anything, so it doesn't talk over them.
       return null;
     }
+  }
+
+  // "menu" always shows the menu.
+  if (MENU_RESET_KEYWORDS.includes(lower)) {
+    awaitingOrderNumber.delete(from);
+    greetedNumbers.add(from);
+    return rules.greeting;
   }
 
   // If we just asked this customer for their Order Number, treat this
@@ -328,14 +370,20 @@ async function buildReply(from, text) {
 
   if (!useAI) {
     const keywordReply = keywordRuleReply(from, lower);
-    if (keywordReply !== null || !ai.isConfigured()) return keywordReply;
+    if (keywordReply !== null) return keywordReply;
+    if (!ai.isConfigured()) {
+      unanswered.add(from);
+      return null;
+    }
   }
 
   // A normal sentence - let the AI answer from the store's knowledge.
   const result = await ai.getAssistantReply(historyFor(from), text);
   if (result === null) {
     // AI call failed - fall back to the menu keywords, else stay silent.
-    return keywordRuleReply(from, lower);
+    const keywordReply = keywordRuleReply(from, lower);
+    if (keywordReply === null) unanswered.add(from);
+    return keywordReply;
   }
   if (result.handoff) {
     // The AI doesn't know / a person should handle this. Say nothing and
@@ -345,6 +393,7 @@ async function buildReply(from, text) {
     return null;
   }
   if (result.ignore) return null; // "ok" / "thanks" - nothing to say
+  if (result.photo) replyPhotos.set(from, result.photo);
   return result.reply;
 }
 
@@ -408,12 +457,27 @@ router.chatState = {
   /** The team answered from the inbox: bot stays silent for 24h, like a reply from the app. */
   teamReplied: (chat, text) => {
     humanHandoffNumbers.set(chat, Date.now());
+    inbox.setPaused(chat, Date.now());
     awaitingOrderNumber.delete(chat);
     greetedNumbers.add(chat);
     remember(chat, 'assistant', `[Team] ${text}`);
   },
-  pause: (chat) => humanHandoffNumbers.set(chat, Date.now()),
-  resume: (chat) => humanHandoffNumbers.delete(chat),
+  pause: (chat) => {
+    humanHandoffNumbers.set(chat, Date.now());
+    inbox.setPaused(chat, Date.now());
+  },
+  resume: (chat) => {
+    humanHandoffNumbers.delete(chat);
+    inbox.setPaused(chat, 0);
+  },
+  /** After a restart: which chats a person is handling, and who was already greeted. */
+  restore: (chats) => {
+    for (const c of chats) {
+      if (c.pausedAt) humanHandoffNumbers.set(c.key, c.pausedAt);
+      else humanHandoffNumbers.delete(c.key);
+      if (c.messages.some((m) => m.dir === 'out' && m.type !== 'template')) greetedNumbers.add(c.key);
+    }
+  },
 };
 
 module.exports = router;
