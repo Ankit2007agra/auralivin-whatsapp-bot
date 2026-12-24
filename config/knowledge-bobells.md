@@ -17,7 +17,6 @@
 
 ## Bulk orders
 - For preschools, daycares, play areas, hotels and families. Any mix of Bobells products counts.
-- Bulk discounts for 5 or more items come off automatically in the cart while they are listed as a running offer. A bulk discount replaces the offers based on order value; they don't add up.
 - 20 or more items: request a custom quote before ordering at https://www.bobells.com/pages/bulk-orders
 
 ## Orders & shipping
