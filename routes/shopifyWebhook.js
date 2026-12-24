@@ -16,7 +16,8 @@
 // Requires approved WhatsApp templates named "order_confirmation" and
 // "shipping_update" (create + submit these in WhatsApp Manager > Message
 // templates). Adjust the template names/variables below to match exactly
-// what you get approved.
+// what you get approved. Bobells has its own shipping template with 4
+// variables (shipTemplate in lib/stores.js, see shippingMessage below).
 
 const express = require('express');
 const crypto = require('crypto');
@@ -220,6 +221,28 @@ function shipmentFromPayload(body) {
     };
 }
 
+// "Delhivery Surface 20kg" -> "Delhivery": customers don't need the service name.
+function courierName(company) {
+    const name = String(company || '')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+(surface|air|heavy|express)?\s*\d+(\.\d+)?\s*kgs?\b.*$/i, '')
+      .replace(/\s+(surface|air)$/i, '')
+      .trim();
+    return name && !/^other$/i.test(name) ? name : 'our courier partner';
+}
+
+// Which template to send for this brand, and its variables. Returns null when
+// there is nothing useful to tell the customer yet.
+function shippingMessage(store, ship) {
+    if (!store.shipTemplate) {
+          return { template: 'shipping_update', values: [ship.orderNumber, ship.trackingNumber || 'N/A', ship.trackingUrl || 'N/A'] };
+    }
+    // Own template: {{1}} order, {{2}} courier, {{3}} tracking number, {{4}} link.
+    // Only sent with real tracking, never "N/A".
+    if (!ship.trackingNumber || !/^https?:\/\//i.test(ship.trackingUrl || '')) return null;
+    return { template: store.shipTemplate, values: [ship.orderNumber, courierName(ship.company), ship.trackingNumber, ship.trackingUrl] };
+}
+
 router.post('/fulfillment', async (req, res) => {
     const store = verifiedStore(req);
     if (!store) {
@@ -237,13 +260,18 @@ router.post('/fulfillment', async (req, res) => {
           return;
     }
     const ship = shipmentFromPayload(body);
+    const message = shippingMessage(store, ship);
+    if (!message) {
+          // Not marked as handled: a later event with tracking can still send it.
+          console.log(`[shopify] ${store.name}: ${ship.orderNumber} shipped without tracking - no message sent.`);
+          return;
+    }
     if (alreadyHandled(`${store.key}:${ship.key}`)) {
           console.log(`[shopify] Duplicate fulfillment webhook for ${ship.orderNumber} - ignoring.`);
           return;
     }
 
     const trackingNumber = ship.trackingNumber || 'N/A';
-    const trackingUrl = ship.trackingUrl || 'N/A';
     const customerPhone = normalizePhone(ship.phone);
     console.log(`[shopify] ${store.name}: fulfillment for ${ship.orderNumber} via ${ship.company || 'unknown carrier'} (AWB ${trackingNumber})`);
 
@@ -253,14 +281,10 @@ router.post('/fulfillment', async (req, res) => {
     }
 
     try {
-          await whatsapp.sendTemplate(customerPhone, 'shipping_update', 'en_US', [
+          await whatsapp.sendTemplate(customerPhone, message.template, 'en_US', [
             {
                       type: 'body',
-                      parameters: [
-                        { type: 'text', text: ship.orderNumber },
-                        { type: 'text', text: trackingNumber },
-                        { type: 'text', text: trackingUrl },
-                      ],
+                      parameters: message.values.map((text) => ({ type: 'text', text: String(text) })),
             },
           ]);
           console.log(`[shopify] ${store.name}: shipping update sent to ${customerPhone} for ${ship.orderNumber}`);
@@ -274,5 +298,6 @@ router.post('/fulfillment', async (req, res) => {
 });
 
 router.shipmentFromPayload = shipmentFromPayload;
+router.courierName = courierName;
 
 module.exports = router;
